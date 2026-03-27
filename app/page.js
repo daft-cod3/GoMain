@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useState } from "react";
 import {
   ArrowRightIcon,
@@ -248,6 +249,7 @@ const darkSiteTheme = {
 };
 
 export default function Home() {
+  const router = useRouter();
   const [activeMode, setActiveMode] = useState(courseModes[0].id);
   const { theme, setTheme } = useTheme();
 
@@ -259,6 +261,56 @@ export default function Home() {
       return courseModes[nextIndex].id;
     });
   });
+
+  const handleAnchorClick = useEffectEvent((event, href) => {
+    if (!href.startsWith("#")) {
+      return;
+    }
+
+    const target = document.querySelector(href);
+
+    if (!target) {
+      return;
+    }
+
+    event.preventDefault();
+
+    const startY = window.scrollY;
+    const targetY = target.getBoundingClientRect().top + window.scrollY;
+    const distance = targetY - startY;
+    const duration = 360;
+    const startTime = performance.now();
+
+    const easeOutCubic = (progress) => 1 - (1 - progress) ** 3;
+
+    const tick = (currentTime) => {
+      const elapsed = currentTime - startTime;
+      const progress = Math.min(elapsed / duration, 1);
+      const nextY = startY + distance * easeOutCubic(progress);
+
+      window.scrollTo(0, nextY);
+
+      if (progress < 1) {
+        window.requestAnimationFrame(tick);
+        return;
+      }
+
+      window.history.replaceState(null, "", href);
+    };
+
+    window.requestAnimationFrame(tick);
+  });
+
+  useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const code = searchParams.get("code");
+
+    if (!code) {
+      return;
+    }
+
+    router.replace(`/auth/callback?${searchParams.toString()}`);
+  }, [router]);
 
   useEffect(() => {
     const intervalId = setInterval(() => {
@@ -279,7 +331,11 @@ export default function Home() {
       className="home-shell w-full min-h-screen overflow-hidden pb-12"
     >
       <header className="home-fade-up flex w-full items-center justify-between px-6 py-6 lg:px-8">
-        <a href="#top" className="flex items-center gap-3">
+        <a
+          href="#top"
+          onClick={(event) => handleAnchorClick(event, "#top")}
+          className="flex items-center gap-3"
+        >
           <span className="home-card-strong flex h-12 w-12 items-center justify-center rounded-2xl text-lg font-semibold text-[var(--site-foreground)]">
             G
           </span>
@@ -298,6 +354,7 @@ export default function Home() {
             <a
               key={label}
               href={href}
+              onClick={(event) => handleAnchorClick(event, href)}
               className="home-nav-link inline-flex items-center gap-2 transition-colors hover:text-[var(--site-foreground)]"
             >
               <Icon className="h-4 w-4" />

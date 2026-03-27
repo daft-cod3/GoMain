@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { createClient } from "../../utils/supabase/client";
 import {
   BrandMark,
   GridIcon,
@@ -19,6 +20,8 @@ import {
   UserPlusIcon,
 } from "./icons";
 import { useTheme } from "./use-theme";
+
+const supabase = createClient();
 
 const socialProviders = [
   { id: "google", label: "Google" },
@@ -91,6 +94,7 @@ export default function AuthPage() {
   const [showSignupPassword, setShowSignupPassword] = useState(false);
   const [showSignupConfirm, setShowSignupConfirm] = useState(false);
   const [feedback, setFeedback] = useState({ tone: "neutral", text: "" });
+  const [formLoading, setFormLoading] = useState(false);
   const { theme, setTheme } = useTheme();
 
   useEffect(() => {
@@ -115,8 +119,12 @@ export default function AuthPage() {
     setSignupForm((current) => ({ ...current, [field]: value }));
   }
 
-  function handleLoginSubmit(event) {
+  async function handleLoginSubmit(event) {
     event.preventDefault();
+
+    if (formLoading) {
+      return;
+    }
 
     if (!loginForm.identifier.trim()) {
       setFeedback({
@@ -134,17 +142,46 @@ export default function AuthPage() {
       return;
     }
 
-    setFeedback({
-      tone: "success",
-      text:
-        loginMode === "password"
-          ? `Password login is ready for ${loginForm.identifier}.`
-          : `An OTP would be sent to ${loginForm.identifier} in the live product.`,
-    });
+    if (loginMode !== "password") {
+      setFeedback({
+        tone: "success",
+        text: `An OTP would be sent to ${loginForm.identifier} in the live product.`,
+      });
+      return;
+    }
+
+    setFormLoading(true);
+
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: loginForm.identifier.trim(),
+        password: loginForm.password,
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      setFeedback({
+        tone: "success",
+        text: `Password login is ready for ${loginForm.identifier}.`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: "error",
+        text: error?.message || "Login failed. Please try again.",
+      });
+    } finally {
+      setFormLoading(false);
+    }
   }
 
-  function handleSignupSubmit(event) {
+  async function handleSignupSubmit(event) {
     event.preventDefault();
+
+    if (formLoading) {
+      return;
+    }
 
     if (!signupForm.username.trim()) {
       setFeedback({
@@ -170,10 +207,69 @@ export default function AuthPage() {
       return;
     }
 
-    setFeedback({
-      tone: "success",
-      text: `${signupForm.username} is ready to create a ${signupForm.role} account.`,
-    });
+    setFormLoading(true);
+
+    try {
+      const redirectTo = `${window.location.origin}/api/auth/callback`;
+      const { error } = await supabase.auth.signUp({
+        email: signupForm.username.trim(),
+        password: signupForm.password,
+        options: {
+          emailRedirectTo: redirectTo,
+          data: {
+            username: signupForm.username.trim(),
+            role: signupForm.role,
+          },
+        },
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      setFeedback({
+        tone: "success",
+        text: `${signupForm.username} is ready to create a ${signupForm.role} account.`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: "error",
+        text: error?.message || "Sign-up failed. Please try again.",
+      });
+    } finally {
+      setFormLoading(false);
+    }
+  }
+
+  async function handleSocialLogin(provider) {
+    setFeedback({ tone: "neutral", text: "" });
+
+    try {
+      // Provider names should be lowercase for Supabase OAuth
+      const { error, data } = await supabase.auth.signInWithOAuth({
+        provider: provider.toLowerCase(),
+        options: {
+          redirectTo: `${window.location.origin}/api/auth/callback`,
+          skipBrowserRedirect: false,
+        },
+      });
+
+      if (error) {
+        console.error(`OAuth error for ${provider}:`, error);
+        throw error;
+      }
+
+      // Log successful OAuth initiation
+      console.log(`Initiated OAuth flow for ${provider}`, data);
+    } catch (error) {
+      console.error(`Failed to initiate OAuth for ${provider}:`, error);
+      setFeedback({
+        tone: "error",
+        text:
+          error?.message ||
+          "Unable to connect to the provider. Check your Supabase OAuth settings.",
+      });
+    }
   }
 
   return (
@@ -277,6 +373,7 @@ export default function AuthPage() {
                 <button
                   key={provider.id}
                   type="button"
+                  onClick={() => handleSocialLogin(provider.id)}
                   className="inline-flex items-center justify-center gap-3 rounded-[18px] border border-[var(--auth-border)] bg-[var(--auth-surface-strong)] px-4 py-4 text-sm font-semibold text-[var(--auth-foreground)] shadow-[0_14px_30px_var(--auth-shadow-soft)] transition hover:-translate-y-0.5 hover:border-[var(--auth-primary)]"
                 >
                   <ProviderMark provider={provider.id} />
