@@ -309,7 +309,7 @@ export default function Home() {
       return;
     }
 
-    router.replace(`/auth/callback?${searchParams.toString()}`);
+    router.replace(`/api/auth/callback?${searchParams.toString()}`);
   }, [router]);
 
   useEffect(() => {

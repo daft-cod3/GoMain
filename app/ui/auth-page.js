@@ -245,12 +245,20 @@ export default function AuthPage() {
     setFeedback({ tone: "neutral", text: "" });
 
     try {
-      // Provider names should be lowercase for Supabase OAuth
+      const googleOptions = provider.toLowerCase() === "google"
+        ? {
+            queryParams: {
+              prompt: "select_account",
+            },
+          }
+        : {};
+
       const { error, data } = await supabase.auth.signInWithOAuth({
         provider: provider.toLowerCase(),
         options: {
           redirectTo: `${window.location.origin}/api/auth/callback`,
           skipBrowserRedirect: false,
+          ...googleOptions,
         },
       });
 
