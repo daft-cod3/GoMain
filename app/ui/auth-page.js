@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { getPortalUrlForUser } from "../../utils/portal-routing";
 import { createClient } from "../../utils/supabase/client";
 import {
   BrandMark,
@@ -75,9 +76,23 @@ const roleOptions = [
 const iconFieldClassName =
   "flex items-center gap-3 rounded-[18px] border border-[var(--auth-border)] bg-[var(--auth-field)] px-4 py-1.5 text-[var(--auth-foreground)] shadow-[0_10px_24px_var(--auth-shadow-soft)] transition focus-within:border-[var(--auth-primary)] focus-within:bg-[var(--auth-surface-strong)] focus-within:shadow-[0_0_0_4px_var(--auth-primary-soft)]";
 
+function createEmptyOtpState() {
+  return {
+    authMode: null,
+    email: "",
+    token: "",
+    role: "learn",
+  };
+}
+
+function isValidEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export default function AuthPage() {
   const [authMode, setAuthMode] = useState("login");
   const [loginMode, setLoginMode] = useState("password");
+  const [signupMode, setSignupMode] = useState("password");
   const [slideIndex, setSlideIndex] = useState(0);
   const [loginForm, setLoginForm] = useState({
     identifier: "",
@@ -95,6 +110,7 @@ export default function AuthPage() {
   const [showSignupConfirm, setShowSignupConfirm] = useState(false);
   const [feedback, setFeedback] = useState({ tone: "neutral", text: "" });
   const [formLoading, setFormLoading] = useState(false);
+  const [otpState, setOtpState] = useState(createEmptyOtpState);
   const { theme, setTheme } = useTheme();
 
   useEffect(() => {
@@ -111,12 +127,40 @@ export default function AuthPage() {
     setFeedback({ tone: "neutral", text: "" });
   }
 
+  function resetOtpState(targetAuthMode) {
+    setOtpState((current) => {
+      if (targetAuthMode && current.authMode !== targetAuthMode) {
+        return current;
+      }
+
+      return createEmptyOtpState();
+    });
+  }
+
   function updateLoginField(field, value) {
     setLoginForm((current) => ({ ...current, [field]: value }));
+
+    if (field === "identifier") {
+      resetOtpState("login");
+    }
   }
 
   function updateSignupField(field, value) {
     setSignupForm((current) => ({ ...current, [field]: value }));
+
+    if (field === "username" || field === "role") {
+      resetOtpState("signup");
+    }
+  }
+
+  function updateOtpToken(value) {
+    setOtpState((current) => ({ ...current, token: value }));
+  }
+
+  function redirectToPortal(user) {
+    const destination = getPortalUrlForUser(user, window.location.origin);
+
+    window.location.assign(destination);
   }
 
   async function handleLoginSubmit(event) {
@@ -126,10 +170,20 @@ export default function AuthPage() {
       return;
     }
 
-    if (!loginForm.identifier.trim()) {
+    const email = loginForm.identifier.trim();
+
+    if (!email) {
       setFeedback({
         tone: "error",
-        text: "Enter your username or email to continue.",
+        text: "Enter your email address to continue.",
+      });
+      return;
+    }
+
+    if (!isValidEmail(email)) {
+      setFeedback({
+        tone: "error",
+        text: "Enter a valid email address before continuing.",
       });
       return;
     }
@@ -142,19 +196,37 @@ export default function AuthPage() {
       return;
     }
 
-    if (loginMode !== "password") {
-      setFeedback({
-        tone: "success",
-        text: `An OTP would be sent to ${loginForm.identifier} in the live product.`,
-      });
-      return;
-    }
-
     setFormLoading(true);
 
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: loginForm.identifier.trim(),
+      if (loginMode === "otp") {
+        const { error } = await supabase.auth.signInWithOtp({
+          email,
+          options: {
+            shouldCreateUser: false,
+            emailRedirectTo: `${window.location.origin}/api/auth/callback`,
+          },
+        });
+
+        if (error) {
+          throw error;
+        }
+
+        setOtpState({
+          authMode: "login",
+          email,
+          token: "",
+          role: "learn",
+        });
+        setFeedback({
+          tone: "success",
+          text: `A one-time code was sent to ${email}. Enter it below to finish logging in.`,
+        });
+        return;
+      }
+
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
         password: loginForm.password,
       });
 
@@ -162,10 +234,8 @@ export default function AuthPage() {
         throw error;
       }
 
-      setFeedback({
-        tone: "success",
-        text: `Password login is ready for ${loginForm.identifier}.`,
-      });
+      redirectToPortal(data.user ?? data.session?.user);
+      return;
     } catch (error) {
       setFeedback({
         tone: "error",
@@ -183,41 +253,83 @@ export default function AuthPage() {
       return;
     }
 
-    if (!signupForm.username.trim()) {
+    const email = signupForm.username.trim();
+
+    if (!email) {
       setFeedback({
         tone: "error",
-        text: "Create a username before submitting the sign-up form.",
+        text: "Enter your email address before submitting the sign-up form.",
       });
       return;
     }
 
-    if (signupForm.password.length < 8) {
+    if (!isValidEmail(email)) {
       setFeedback({
         tone: "error",
-        text: "Use at least 8 characters for the new password.",
+        text: "Enter a valid email address before continuing.",
       });
       return;
     }
 
-    if (signupForm.password !== signupForm.confirm) {
-      setFeedback({
-        tone: "error",
-        text: "Password confirmation does not match the created password.",
-      });
-      return;
+    if (signupMode === "password") {
+      if (signupForm.password.length < 8) {
+        setFeedback({
+          tone: "error",
+          text: "Use at least 8 characters for the new password.",
+        });
+        return;
+      }
+
+      if (signupForm.password !== signupForm.confirm) {
+        setFeedback({
+          tone: "error",
+          text: "Password confirmation does not match the created password.",
+        });
+        return;
+      }
     }
 
     setFormLoading(true);
 
     try {
+      if (signupMode === "otp") {
+        const { error } = await supabase.auth.signInWithOtp({
+          email,
+          options: {
+            shouldCreateUser: true,
+            emailRedirectTo: `${window.location.origin}/api/auth/callback`,
+            data: {
+              username: email,
+              role: signupForm.role,
+            },
+          },
+        });
+
+        if (error) {
+          throw error;
+        }
+
+        setOtpState({
+          authMode: "signup",
+          email,
+          token: "",
+          role: signupForm.role,
+        });
+        setFeedback({
+          tone: "success",
+          text: `A one-time code was sent to ${email}. Enter it below to finish creating your ${signupForm.role} account.`,
+        });
+        return;
+      }
+
       const redirectTo = `${window.location.origin}/api/auth/callback`;
-      const { error } = await supabase.auth.signUp({
-        email: signupForm.username.trim(),
+      const { data, error } = await supabase.auth.signUp({
+        email,
         password: signupForm.password,
         options: {
           emailRedirectTo: redirectTo,
           data: {
-            username: signupForm.username.trim(),
+            username: email,
             role: signupForm.role,
           },
         },
@@ -227,9 +339,14 @@ export default function AuthPage() {
         throw error;
       }
 
+      if (data.session?.user) {
+        redirectToPortal(data.session.user);
+        return;
+      }
+
       setFeedback({
         tone: "success",
-        text: `${signupForm.username} is ready to create a ${signupForm.role} account.`,
+        text: `${email} is ready to create a ${signupForm.role} account.`,
       });
     } catch (error) {
       setFeedback({
@@ -241,17 +358,126 @@ export default function AuthPage() {
     }
   }
 
+  async function handleOtpVerification(event) {
+    event?.preventDefault?.();
+
+    if (formLoading) {
+      return;
+    }
+
+    if (!otpState.email) {
+      setFeedback({
+        tone: "error",
+        text: "Request a one-time code before trying to verify it.",
+      });
+      return;
+    }
+
+    if (!otpState.token.trim()) {
+      setFeedback({
+        tone: "error",
+        text: "Enter the one-time code from your email to continue.",
+      });
+      return;
+    }
+
+    setFormLoading(true);
+
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({
+        email: otpState.email,
+        token: otpState.token.trim(),
+        type: "email",
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      redirectToPortal(data.user ?? data.session?.user);
+      return;
+    } catch (error) {
+      setFeedback({
+        tone: "error",
+        text: error?.message || "OTP verification failed. Please try again.",
+      });
+    } finally {
+      setFormLoading(false);
+    }
+  }
+
+  async function handleOtpResend(authFlow) {
+    if (formLoading) {
+      return;
+    }
+
+    const email =
+      authFlow === "login"
+        ? loginForm.identifier.trim()
+        : signupForm.username.trim();
+
+    if (!email || !isValidEmail(email)) {
+      setFeedback({
+        tone: "error",
+        text: "Enter a valid email address before requesting another code.",
+      });
+      return;
+    }
+
+    setFormLoading(true);
+
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: {
+          shouldCreateUser: authFlow === "signup",
+          emailRedirectTo: `${window.location.origin}/api/auth/callback`,
+          data:
+            authFlow === "signup"
+              ? {
+                  username: signupForm.username.trim(),
+                  role: signupForm.role,
+                }
+              : undefined,
+        },
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      setOtpState((current) => ({
+        authMode: authFlow,
+        email,
+        token: "",
+        role: authFlow === "signup" ? signupForm.role : current.role,
+      }));
+      setFeedback({
+        tone: "success",
+        text: `A fresh one-time code was sent to ${email}.`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: "error",
+        text: error?.message || "Unable to resend the one-time code.",
+      });
+    } finally {
+      setFormLoading(false);
+    }
+  }
+
   async function handleSocialLogin(provider) {
     setFeedback({ tone: "neutral", text: "" });
 
     try {
-      const googleOptions = provider.toLowerCase() === "google"
-        ? {
-            queryParams: {
-              prompt: "select_account",
-            },
-          }
-        : {};
+      const googleOptions =
+        provider.toLowerCase() === "google"
+          ? {
+              queryParams: {
+                prompt: "select_account",
+              },
+            }
+          : {};
 
       const { error, data } = await supabase.auth.signInWithOAuth({
         provider: provider.toLowerCase(),
@@ -337,6 +563,7 @@ export default function AuthPage() {
                   onClick={() => {
                     setAuthMode(value);
                     resetFeedback();
+                    resetOtpState();
                   }}
                   className={`flex-1 rounded-full px-4 py-3 text-sm font-semibold transition ${
                     isActive
@@ -372,8 +599,8 @@ export default function AuthPage() {
 
             <p className="mt-4 max-w-[32rem] text-base leading-8 text-[var(--auth-muted)] sm:text-lg">
               {authMode === "login"
-                ? "Use your username or email to access driving lessons, automotive engineering modules, workshop notes, and assessment tools."
-                : "Choose a role, create secure credentials, and start from an account setup designed for driving instructors, learner drivers, and automotive engineering trainees."}
+                ? "Use your email address to access driving lessons, automotive engineering modules, workshop notes, and assessment tools."
+                : "Choose a role, then create your account with either a password or a one-time email code."}
             </p>
 
             <div className="mt-7 grid gap-3 sm:grid-cols-2">
@@ -399,24 +626,39 @@ export default function AuthPage() {
             {authMode === "login"
               ? <LoginForm
                   feedback={feedback}
+                  formLoading={formLoading}
                   iconFieldClassName={iconFieldClassName}
                   loginForm={loginForm}
                   loginMode={loginMode}
                   onFieldChange={updateLoginField}
                   onLoginModeChange={setLoginMode}
+                  onOtpResend={handleOtpResend}
+                  onOtpTokenChange={updateOtpToken}
+                  onOtpVerify={handleOtpVerification}
                   onSubmit={handleLoginSubmit}
+                  otpState={otpState}
                   resetFeedback={resetFeedback}
+                  resetOtpState={resetOtpState}
                   setShowLoginPassword={setShowLoginPassword}
                   showLoginPassword={showLoginPassword}
                 />
               : <SignupForm
                   feedback={feedback}
+                  formLoading={formLoading}
                   iconFieldClassName={iconFieldClassName}
                   onFieldChange={updateSignupField}
+                  onOtpResend={handleOtpResend}
+                  onOtpTokenChange={updateOtpToken}
+                  onOtpVerify={handleOtpVerification}
                   onSubmit={handleSignupSubmit}
+                  otpState={otpState}
+                  resetFeedback={resetFeedback}
+                  resetOtpState={resetOtpState}
                   roleOptions={roleOptions}
                   setShowSignupConfirm={setShowSignupConfirm}
                   setShowSignupPassword={setShowSignupPassword}
+                  setSignupMode={setSignupMode}
+                  signupMode={signupMode}
                   showSignupConfirm={showSignupConfirm}
                   showSignupPassword={showSignupPassword}
                   signupForm={signupForm}
@@ -431,6 +673,7 @@ export default function AuthPage() {
                 onClick={() => {
                   setAuthMode(authMode === "login" ? "signup" : "login");
                   resetFeedback();
+                  resetOtpState();
                 }}
                 className="font-semibold text-[var(--auth-primary)] transition hover:text-[var(--auth-primary-strong)]"
               >
@@ -589,16 +832,25 @@ export default function AuthPage() {
 
 function LoginForm({
   feedback,
+  formLoading,
   iconFieldClassName,
   loginForm,
   loginMode,
   onFieldChange,
   onLoginModeChange,
+  onOtpResend,
+  onOtpTokenChange,
+  onOtpVerify,
   onSubmit,
+  otpState,
   resetFeedback,
+  resetOtpState,
   setShowLoginPassword,
   showLoginPassword,
 }) {
+  const showOtpVerification =
+    loginMode === "otp" && otpState.authMode === "login";
+
   return (
     <form className="mt-7 space-y-4" onSubmit={onSubmit}>
       <div className="inline-flex rounded-full bg-[var(--auth-field-strong)] p-1">
@@ -615,6 +867,7 @@ function LoginForm({
               onClick={() => {
                 onLoginModeChange(value);
                 resetFeedback();
+                resetOtpState("login");
               }}
               className={`rounded-full px-4 py-2.5 text-sm font-semibold transition ${
                 isActive
@@ -634,12 +887,12 @@ function LoginForm({
       <label className="block space-y-2">
         <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
           <MailIcon className="h-4 w-4 text-[var(--auth-primary)]" />
-          Username or email
+          Email address
         </span>
         <div className={iconFieldClassName}>
           <MailIcon />
           <input
-            type="text"
+            type="email"
             name="identifier"
             autoComplete="username"
             value={loginForm.identifier}
@@ -705,20 +958,35 @@ function LoginForm({
           </>
         : <div className="rounded-[22px] border border-[var(--auth-border)] bg-[var(--auth-surface-strong)] px-4 py-4 text-sm leading-7 text-[var(--auth-muted)] shadow-[0_14px_28px_var(--auth-shadow-soft)]">
             Request a one-time passcode instead of entering your password. The
-            live app would send the code to the username or email provided
-            above.
+            code is sent to the email address you provide above.
           </div>}
+
+      {showOtpVerification
+        ? <OtpVerificationBox
+            email={otpState.email}
+            formLoading={formLoading}
+            onOtpResend={() => onOtpResend("login")}
+            onOtpTokenChange={onOtpTokenChange}
+            onOtpVerify={onOtpVerify}
+            token={otpState.token}
+          />
+        : null}
 
       <FeedbackBox feedback={feedback} />
 
       <button
         type="submit"
-        className="inline-flex w-full items-center justify-center gap-2 rounded-[18px] bg-[var(--auth-primary)] px-5 py-4 text-sm font-semibold text-white shadow-[0_22px_50px_var(--auth-primary-shadow)] transition hover:-translate-y-0.5 hover:bg-[var(--auth-primary-strong)]"
+        disabled={formLoading}
+        className="inline-flex w-full items-center justify-center gap-2 rounded-[18px] bg-[var(--auth-primary)] px-5 py-4 text-sm font-semibold text-white shadow-[0_22px_50px_var(--auth-primary-shadow)] transition hover:-translate-y-0.5 hover:bg-[var(--auth-primary-strong)] disabled:cursor-not-allowed disabled:opacity-70"
       >
         {loginMode === "password"
           ? <LoginIcon className="h-4 w-4" />
           : <KeyIcon className="h-4 w-4" />}
-        {loginMode === "password" ? "Log in" : "Request OTP"}
+        {formLoading
+          ? "Please wait"
+          : loginMode === "password"
+            ? "Log in"
+            : "Send OTP"}
       </button>
     </form>
   );
@@ -726,33 +994,76 @@ function LoginForm({
 
 function SignupForm({
   feedback,
+  formLoading,
   iconFieldClassName,
   onFieldChange,
+  onOtpResend,
+  onOtpTokenChange,
+  onOtpVerify,
   onSubmit,
+  otpState,
+  resetFeedback,
+  resetOtpState,
   roleOptions,
   setShowSignupConfirm,
   setShowSignupPassword,
+  setSignupMode,
+  signupMode,
   showSignupConfirm,
   showSignupPassword,
   signupForm,
 }) {
+  const showOtpVerification =
+    signupMode === "otp" && otpState.authMode === "signup";
+
   return (
     <form className="mt-7 space-y-4" onSubmit={onSubmit}>
+      <div className="inline-flex rounded-full bg-[var(--auth-field-strong)] p-1">
+        {[
+          ["password", "Password", LockIcon],
+          ["otp", "Email OTP", KeyIcon],
+        ].map(([value, label, Icon]) => {
+          const isActive = signupMode === value;
+
+          return (
+            <button
+              key={value}
+              type="button"
+              onClick={() => {
+                setSignupMode(value);
+                resetFeedback();
+                resetOtpState("signup");
+              }}
+              className={`rounded-full px-4 py-2.5 text-sm font-semibold transition ${
+                isActive
+                  ? "bg-[var(--auth-surface-strong)] text-[var(--auth-foreground)] shadow-[0_12px_26px_var(--auth-shadow-soft)]"
+                  : "text-[var(--auth-muted)] hover:text-[var(--auth-foreground)]"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Icon className="h-4 w-4" />
+                {label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       <label className="block space-y-2">
         <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
           <UserIcon className="h-4 w-4 text-[var(--auth-primary)]" />
-          Username
+          Email address
         </span>
         <div className={iconFieldClassName}>
           <UserIcon />
           <input
-            type="text"
+            type="email"
             name="username"
             autoComplete="username"
             value={signupForm.username}
             onChange={(event) => onFieldChange("username", event.target.value)}
             className="h-11 flex-1 border-0 bg-transparent text-sm outline-none placeholder:text-[var(--auth-muted)]"
-            placeholder="Choose a username"
+            placeholder="name@example.com"
           />
         </div>
       </label>
@@ -787,68 +1098,156 @@ function SignupForm({
         </div>
       </div>
 
-      <label className="block space-y-2">
-        <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
-          <LockIcon className="h-4 w-4 text-[var(--auth-primary)]" />
-          Create password
-        </span>
-        <div className={iconFieldClassName}>
-          <LockIcon />
-          <input
-            type={showSignupPassword ? "text" : "password"}
-            name="new-password"
-            autoComplete="new-password"
-            value={signupForm.password}
-            onChange={(event) => onFieldChange("password", event.target.value)}
-            className="h-11 flex-1 border-0 bg-transparent text-sm outline-none placeholder:text-[var(--auth-muted)]"
-            placeholder="At least 8 characters"
-          />
-          <button
-            type="button"
-            onClick={() => setShowSignupPassword((current) => !current)}
-            className="rounded-full px-3 py-2 text-xs font-semibold text-[var(--auth-muted)] transition hover:bg-[var(--auth-field-strong)] hover:text-[var(--auth-foreground)]"
-          >
-            {showSignupPassword ? "Hide" : "Show"}
-          </button>
-        </div>
-      </label>
+      {signupMode === "password"
+        ? <>
+            <label className="block space-y-2">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
+                <LockIcon className="h-4 w-4 text-[var(--auth-primary)]" />
+                Create password
+              </span>
+              <div className={iconFieldClassName}>
+                <LockIcon />
+                <input
+                  type={showSignupPassword ? "text" : "password"}
+                  name="new-password"
+                  autoComplete="new-password"
+                  value={signupForm.password}
+                  onChange={(event) =>
+                    onFieldChange("password", event.target.value)
+                  }
+                  className="h-11 flex-1 border-0 bg-transparent text-sm outline-none placeholder:text-[var(--auth-muted)]"
+                  placeholder="At least 8 characters"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSignupPassword((current) => !current)}
+                  className="rounded-full px-3 py-2 text-xs font-semibold text-[var(--auth-muted)] transition hover:bg-[var(--auth-field-strong)] hover:text-[var(--auth-foreground)]"
+                >
+                  {showSignupPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+            </label>
 
-      <label className="block space-y-2">
-        <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
-          <ShieldIcon className="h-4 w-4 text-[var(--auth-primary)]" />
-          Confirm password
-        </span>
-        <div className={iconFieldClassName}>
-          <ShieldIcon />
-          <input
-            type={showSignupConfirm ? "text" : "password"}
-            name="confirm-password"
-            autoComplete="new-password"
-            value={signupForm.confirm}
-            onChange={(event) => onFieldChange("confirm", event.target.value)}
-            className="h-11 flex-1 border-0 bg-transparent text-sm outline-none placeholder:text-[var(--auth-muted)]"
-            placeholder="Repeat the password"
+            <label className="block space-y-2">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
+                <ShieldIcon className="h-4 w-4 text-[var(--auth-primary)]" />
+                Confirm password
+              </span>
+              <div className={iconFieldClassName}>
+                <ShieldIcon />
+                <input
+                  type={showSignupConfirm ? "text" : "password"}
+                  name="confirm-password"
+                  autoComplete="new-password"
+                  value={signupForm.confirm}
+                  onChange={(event) =>
+                    onFieldChange("confirm", event.target.value)
+                  }
+                  className="h-11 flex-1 border-0 bg-transparent text-sm outline-none placeholder:text-[var(--auth-muted)]"
+                  placeholder="Repeat the password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSignupConfirm((current) => !current)}
+                  className="rounded-full px-3 py-2 text-xs font-semibold text-[var(--auth-muted)] transition hover:bg-[var(--auth-field-strong)] hover:text-[var(--auth-foreground)]"
+                >
+                  {showSignupConfirm ? "Hide" : "Show"}
+                </button>
+              </div>
+            </label>
+          </>
+        : <div className="rounded-[22px] border border-[var(--auth-border)] bg-[var(--auth-surface-strong)] px-4 py-4 text-sm leading-7 text-[var(--auth-muted)] shadow-[0_14px_28px_var(--auth-shadow-soft)]">
+            Create the account with a one-time email code instead of a saved
+            password. After the code arrives, enter it below to finish sign-up.
+          </div>}
+
+      {showOtpVerification
+        ? <OtpVerificationBox
+            email={otpState.email}
+            formLoading={formLoading}
+            onOtpResend={() => onOtpResend("signup")}
+            onOtpTokenChange={onOtpTokenChange}
+            onOtpVerify={onOtpVerify}
+            token={otpState.token}
           />
-          <button
-            type="button"
-            onClick={() => setShowSignupConfirm((current) => !current)}
-            className="rounded-full px-3 py-2 text-xs font-semibold text-[var(--auth-muted)] transition hover:bg-[var(--auth-field-strong)] hover:text-[var(--auth-foreground)]"
-          >
-            {showSignupConfirm ? "Hide" : "Show"}
-          </button>
-        </div>
-      </label>
+        : null}
 
       <FeedbackBox feedback={feedback} />
 
       <button
         type="submit"
-        className="inline-flex w-full items-center justify-center gap-2 rounded-[18px] bg-[var(--auth-primary)] px-5 py-4 text-sm font-semibold text-white shadow-[0_22px_50px_var(--auth-primary-shadow)] transition hover:-translate-y-0.5 hover:bg-[var(--auth-primary-strong)]"
+        disabled={formLoading}
+        className="inline-flex w-full items-center justify-center gap-2 rounded-[18px] bg-[var(--auth-primary)] px-5 py-4 text-sm font-semibold text-white shadow-[0_22px_50px_var(--auth-primary-shadow)] transition hover:-translate-y-0.5 hover:bg-[var(--auth-primary-strong)] disabled:cursor-not-allowed disabled:opacity-70"
       >
-        <UserPlusIcon className="h-4 w-4" />
-        Create account
+        {signupMode === "password"
+          ? <UserPlusIcon className="h-4 w-4" />
+          : <KeyIcon className="h-4 w-4" />}
+        {formLoading
+          ? "Please wait"
+          : signupMode === "password"
+            ? "Create account"
+            : "Send OTP"}
       </button>
     </form>
+  );
+}
+
+function OtpVerificationBox({
+  email,
+  formLoading,
+  onOtpResend,
+  onOtpTokenChange,
+  onOtpVerify,
+  token,
+}) {
+  return (
+    <div className="rounded-[22px] border border-[var(--auth-border)] bg-[var(--auth-surface-strong)] px-4 py-4 shadow-[0_14px_28px_var(--auth-shadow-soft)]">
+      <p className="text-sm font-semibold text-[var(--auth-foreground)]">
+        Enter the one-time code sent to {email}
+      </p>
+
+      <div className="mt-4 space-y-4">
+        <label className="block space-y-2">
+          <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--auth-foreground)]">
+            <KeyIcon className="h-4 w-4 text-[var(--auth-primary)]" />
+            One-time code
+          </span>
+          <div className={iconFieldClassName}>
+            <KeyIcon />
+            <input
+              type="text"
+              inputMode="numeric"
+              name="otp"
+              value={token}
+              onChange={(event) => onOtpTokenChange(event.target.value)}
+              className="h-11 flex-1 border-0 bg-transparent text-sm outline-none placeholder:text-[var(--auth-muted)]"
+              placeholder="Enter the code"
+            />
+          </div>
+        </label>
+
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <button
+            type="button"
+            disabled={formLoading}
+            onClick={onOtpVerify}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-[18px] bg-[var(--auth-primary)] px-5 py-4 text-sm font-semibold text-white shadow-[0_22px_50px_var(--auth-primary-shadow)] transition hover:-translate-y-0.5 hover:bg-[var(--auth-primary-strong)] disabled:cursor-not-allowed disabled:opacity-70"
+          >
+            <ShieldIcon className="h-4 w-4" />
+            Verify OTP
+          </button>
+          <button
+            type="button"
+            disabled={formLoading}
+            onClick={onOtpResend}
+            className="inline-flex items-center justify-center gap-2 rounded-[18px] border border-[var(--auth-border)] bg-[var(--auth-field)] px-5 py-4 text-sm font-semibold text-[var(--auth-foreground)] transition hover:border-[var(--auth-primary)] disabled:cursor-not-allowed disabled:opacity-70"
+          >
+            <MailIcon className="h-4 w-4" />
+            Resend code
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
